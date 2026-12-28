@@ -1,0 +1,3 @@
+- insert:
+    - id: wiki
+      name: '@local/wiki'

@@ -1,0 +1,38 @@
+{
+  "name": "@local/wiki",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "侧栏 Wiki 知识库：跟 AI 说「记到 wiki」即可自动归类保存，支持搜索、编辑与删除。文章默认存于 $DSH_HOME/Wiki。",
+  "engines": {
+    "dsh": ">=0.4.0-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  }
+}

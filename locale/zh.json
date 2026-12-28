@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Wiki 知识库",
+    "description": "左侧边栏的 Markdown 知识库。跟 AI 说「记到 wiki」即可自动归类到你自己建的项目，匹配不到就落进归档。支持全文搜索、编辑、删除、置顶，也能在面板里新建项目。文章以纯 Markdown 存在 DSH 数据目录的 Wiki/ 下。"
+  }
+}
