@@ -1,10 +1,19 @@
 {
   "name": "@local/wiki",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "private": true,
   "type": "module",
   "description": "侧栏 Wiki 知识库：跟 AI 说「记到 wiki」即可自动归类保存，支持搜索、编辑与删除。文章默认存于 $DSH_HOME/Wiki。",
   "engines": {
     "dsh": ">=0.4.0-rc.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yuanke99/dsh-wiki.git"
+  },
+  "homepage": "https://github.com/yuanke99/dsh-wiki#readme",
+  "bugs": {
+    "url": "https://github.com/yuanke99/dsh-wiki/issues"
   },
   "exports": {
     ".": "./index.js",
@@ -20,7 +29,8 @@
     "locale/*.json",
     "docs",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
@@ -35,14 +45,6 @@
     }
   },
   "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/yuanke99/dsh-wiki.git"
-  },
-  "homepage": "https://github.com/yuanke99/dsh-wiki#readme",
-  "bugs": {
-    "url": "https://github.com/yuanke99/dsh-wiki/issues"
-  },
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -51,6 +53,5 @@
     "knowledge-base",
     "markdown"
   ],
-  "author": "yuanke99",
-  "private": true
+  "author": "yuanke99"
 }

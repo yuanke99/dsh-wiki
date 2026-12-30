@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Wiki",
-    "description": "A Markdown knowledge base in the left sidebar. Tell the AI to save to wiki and it classifies the note into your own projects, or drops it into the archive when nothing matches. Supports full-text search, editing, deleting, pinning, and building projects from the panel. Notes are stored as plain Markdown under the DSH home directory (Wiki/)."
+    "description": "A Markdown knowledge base in the left sidebar. Tell the AI to save to wiki and it classifies the note into your own projects, or drops it into the archive when nothing matches. Supports full-text search, editing, deleting, pinning, and building projects from the panel. Notes are stored as plain Markdown in the Wiki folder (defaults to $DSH_HOME/Wiki, configurable via wikiRoot)."
   }
 }

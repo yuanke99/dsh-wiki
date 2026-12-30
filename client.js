@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
     /* Host bridge (same-origin; see index.js registerBridge)              */
     /* ------------------------------------------------------------------ */
 
-    async function wikiRequest(method, args) {
+    async function call(method, args) {
       try {
         const response = await fetch('/api/wiki', {
           method: 'POST',
@@ -27,8 +27,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    const call = (method, args) => wikiRequest(method, args)
-
     /** One date format everywhere: YYYY-MM-DD, never a locale-dependent string. */
     function formatDate(value) {
       const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})/)
@@ -36,95 +34,24 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ */
-    /* Icon geometry — measured, not assumed                               */
+    /* Icon geometry — static precomputed transforms, ZERO runtime DOM work */
     /* ------------------------------------------------------------------ */
 
-    /**
-     * Where the mark may live inside the 100×100 tile. 76 leaves 12 units of
-     * breathing room on each side so a wide mark can grow without touching the
-     * squircle's rim.
-     */
     const MARK_BOX = 76
-    /** A perfect square fills 56 units — the tile's long-standing inset. */
     const MARK_TARGET_AREA = 56 * 56
 
-    /** Measured ink boxes, keyed by icon identity + a hash of its geometry. */
-    const inkBoxCache = new Map()
-
-    /** Tiny FNV-1a so a changed icon geometry re-measures instead of reusing. */
-    function shortHash(text) {
-      let hash = 0x811c9dc5
-      for (let i = 0; i < text.length; i += 1) {
-        hash ^= text.charCodeAt(i)
-        hash = Math.imul(hash, 0x01000193)
-      }
-      return (hash >>> 0).toString(36)
-    }
-
     /**
-     * Measure an icon's **real ink box**.
-     *
-     * A viewBox is a canvas, not a promise that the artwork fills it. Docker's
-     * official 24×24 viewBox holds a whale only 14.4 units tall, so scaling by
-     * the viewBox draws it at 58% the height of Windows' solid square; Debian's
-     * 87×108 canvas leaves the swirl 5.5 units off-centre. Reading the actual
-     * geometry is the only rule that works for every icon without keeping a
-     * hand-tuned table per brand.
-     *
-     * Measurement needs a live document, so it runs once per icon against a
-     * hidden scratch <svg> and is cached. Returns `null` without a DOM, in which
-     * case callers fall back to the viewBox.
+     * Pure viewBox fitting for uploaded icons: host `parseSvgIcon` already
+     * normalised every uploaded SVG's viewBox origin to `0 0` (content shifted
+     * by `-vx -vy`), so fitting `vw × vh` into the 100×100 tile is exact geometry
+     * with NO DOM measurement needed.
      */
-    function measureInk(cacheKey, markup) {
-      if (inkBoxCache.has(cacheKey)) return inkBoxCache.get(cacheKey)
-      let box = null
-      if (typeof document !== 'undefined' && document.body && document.createElementNS) {
-        const NS = 'http://www.w3.org/2000/svg'
-        const scratch = document.createElementNS(NS, 'svg')
-        scratch.setAttribute('viewBox', '0 0 100 100')
-        scratch.setAttribute('aria-hidden', 'true')
-        scratch.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none;visibility:hidden'
-        const group = document.createElementNS(NS, 'g')
-        // Built-in paths come from this bundle; uploaded bodies are validated by
-        // the host (no script, no handlers, no external refs) before they arrive.
-        group.innerHTML = markup
-        scratch.appendChild(group)
-        document.body.appendChild(scratch)
-        try {
-          const raw = group.getBBox()
-          if (raw && raw.width > 0 && raw.height > 0) {
-            box = { x: raw.x, y: raw.y, w: raw.width, h: raw.height }
-          }
-        } catch {}
-        scratch.remove()
-      }
-      inkBoxCache.set(cacheKey, box)
-      return box
-    }
-
-    /**
-     * Turn a measured ink box into the transform that puts it in the tile.
-     *
-     * The rule is **area-normalised**: a perfect square fills 56 units, and a
-     * flatter or taller mark grows until its area matches, capped by MARK_BOX so
-     * it can never spill past the tile's inner padding. Centring uses the ink
-     * box rather than the viewBox, which is what squares up Debian's swirl.
-     */
-    function inkTransform(box) {
-      if (!box || !(box.w > 0) || !(box.h > 0)) return null
-      let scale = Math.sqrt(MARK_TARGET_AREA / (box.w * box.h))
-      scale = Math.min(scale, MARK_BOX / Math.max(box.w, box.h))
-      const tx = (100 - box.w * scale) / 2 - box.x * scale
-      const ty = (100 - box.h * scale) / 2 - box.y * scale
-      return `translate(${tx.toFixed(3)} ${ty.toFixed(3)}) scale(${scale.toFixed(5)})`
-    }
-
-    /** Fallback when there is no DOM to measure against: fit the viewBox square. */
-    function viewBoxTransform(bw, bh) {
-      const side = Math.max(bw || 24, bh || 24) || 24
-      const scale = 56 / side
-      const tx = (100 - (bw || 24) * scale) / 2
-      const ty = (100 - (bh || 24) * scale) / 2
+    function fitViewBoxTransform(vw, vh) {
+      const w = Number(vw) > 0 ? Number(vw) : 24
+      const h = Number(vh) > 0 ? Number(vh) : 24
+      const scale = Math.min(Math.sqrt(MARK_TARGET_AREA / (w * h)), MARK_BOX / Math.max(w, h))
+      const tx = (100 - w * scale) / 2
+      const ty = (100 - h * scale) / 2
       return `translate(${tx.toFixed(3)} ${ty.toFixed(3)}) scale(${scale.toFixed(5)})`
     }
 
@@ -140,21 +67,12 @@ window.__ModuleLoader__.load({
      */
     const ICONS = {
       debian: {
-        // Official Debian OpenLogo (debian.org/logos/openlogo-nd.svg), the real
-        // red swirl — multiple sub-paths in the logo's own 87×108 box.
-        // Official fill is #A80030 (the value inside openlogo-nd.svg itself).
-        // On a dark panel that red only reaches ~1.8:1 against the tile and
-        // reads as a muddy dark smear, so the dark theme uses a lightened
-        // version of the same hue (~3.4:1). Light theme keeps the official
-        // #A80030, where it measures ~6:1. Both are the same red, just tuned
-        // for legibility — the geometry never changes.
-        // On the shared neutral-grey tile the official #A80030 measures only
-        // ~1.8:1 in dark mode, so the dark theme swaps in a lightened sibling
-        // (~3.4:1). Both are the same red; only legibility changes. Brands
-        // without an explicit darkColor get one computed from their hue.
+        // Official Debian OpenLogo geometry in its 87×108 box; official red #A80030 is kept in
+        // light mode, while dark mode uses a lighter sibling (#E8355F) for legibility (~3.4:1).
         color: '#A80030',
         darkColor: '#E8355F',
         viewBox: '0 0 87.041 108.445',
+        transform: 'translate(24.951 18.761) scale(0.57611)',
         paths: [
           'M51.986,57.297c-1.797,0.025,0.34,0.926,2.686,1.287c0.648-0.506,1.236-1.018,1.76-1.516C54.971,57.426,53.484,57.434,51.986,57.297',
           'M61.631,54.893c1.07-1.477,1.85-3.094,2.125-4.766c-0.24,1.192-0.887,2.221-1.496,3.307c-3.359,2.115-0.316-1.256-0.002-2.537C58.646,55.443,61.762,53.623,61.631,54.893',
@@ -172,82 +90,94 @@ window.__ModuleLoader__.load({
       },
       github: {
         color: '#181717',
+        transform: 'translate(21.647 21.647) scale(2.36277)',
         path: 'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12',
       },
       docker: {
         color: '#2496ED',
+        transform: 'translate(13.339 13.339) scale(3.05505)',
         path: 'M20.5 5A2.5 2.5 0 0 0 18 7.5 2.5 2.5 0 0 0 15.5 5H12v2a3 3 0 0 0 3 3h1.5v1.5H15A4.5 4.5 0 0 1 10.5 7V5H4a4 4 0 0 0-4 4v6a4 4 0 0 0 4 4h11a4 4 0 0 0 4-4v-5h2a3 3 0 0 0 3-3V5Z',
       },
       ubuntu: {
         color: '#E95420',
+        transform: 'translate(21.454 21.453) scale(2.37880)',
         path: 'M17.61.455a3.41 3.41 0 0 0-3.41 3.41 3.41 3.41 0 0 0 3.41 3.41 3.41 3.41 0 0 0 3.41-3.41 3.41 3.41 0 0 0-3.41-3.41zM12.92.8C8.923.777 5.137 2.941 3.148 6.451a4.5 4.5 0 0 1 .26-.007 4.92 4.92 0 0 1 2.585.737A8.316 8.316 0 0 1 12.688 3.6 4.944 4.944 0 0 1 13.723.834 11.008 11.008 0 0 0 12.92.8zm9.226 4.994a4.915 4.915 0 0 1-1.918 2.246 8.36 8.36 0 0 1-.273 8.303 4.89 4.89 0 0 1 1.632 2.54 11.156 11.156 0 0 0 .559-13.089zM3.41 7.932A3.41 3.41 0 0 0 0 11.342a3.41 3.41 0 0 0 3.41 3.409 3.41 3.41 0 0 0 3.41-3.41 3.41 3.41 0 0 0-3.41-3.41zm2.027 7.866a4.908 4.908 0 0 1-2.915.358 11.1 11.1 0 0 0 7.991 6.698 11.234 11.234 0 0 0 2.422.249 4.879 4.879 0 0 1-.999-2.85 8.484 8.484 0 0 1-.836-.136 8.304 8.304 0 0 1-5.663-4.32zm11.405.928a3.41 3.41 0 0 0-3.41 3.41 3.41 3.41 0 0 0 3.41 3.41 3.41 3.41 0 0 0 3.41-3.41 3.41 3.41 0 0 0-3.41-3.41z',
       },
       node: {
         color: '#5FA04E',
+        transform: 'translate(20.263 20.268) scale(2.47775)',
         path: 'M11.998 24a1.9 1.9 0 0 1-.922-.247l-2.936-1.737c-.438-.245-.224-.332-.08-.383.585-.203.703-.25 1.328-.604.065-.037.151-.023.218.017l2.256 1.339a.36.36 0 0 0 .272 0l8.795-5.076a.29.29 0 0 0 .134-.238V6.921a.29.29 0 0 0-.137-.242L12.135 1.607a.28.28 0 0 0-.271 0L3.075 6.68A.29.29 0 0 0 2.936 6.921v10.15a.28.28 0 0 0 .139.235l2.409 1.392c1.307.654 2.108-.116 2.108-.89V7.787a.254.254 0 0 1 .256-.253h1.115c.139 0 .255.112.255.253v10.021c0 1.745-.95 2.745-2.604 2.745-.508 0-.909 0-2.026-.551l-2.306-1.327a1.86 1.86 0 0 1-.922-1.604V6.921a1.86 1.86 0 0 1 .922-1.603l8.795-5.082a1.92 1.92 0 0 1 1.848 0l8.794 5.082a1.86 1.86 0 0 1 .924 1.603v10.15a1.86 1.86 0 0 1-.924 1.604l-8.794 5.078a1.9 1.9 0 0 1-.926.247m7.101-10.007c0-1.9-1.284-2.406-3.987-2.763-2.731-.361-3.009-.548-3.009-1.187 0-.528.235-1.233 2.258-1.233 1.807 0 2.473.389 2.747 1.607a.26.26 0 0 0 .247.199h1.141a.26.26 0 0 0 .253-.277c-.177-2.098-1.571-3.076-4.388-3.076-2.508 0-4.004 1.058-4.004 2.833 0 1.925 1.488 2.457 3.895 2.695 2.88.282 3.103.703 3.103 1.269 0 .983-.789 1.402-2.642 1.402-2.327 0-2.839-.584-3.011-1.742a.26.26 0 0 0-.253-.215h-1.137a.254.254 0 0 0-.254.253c0 1.482.806 3.248 4.655 3.248 2.787 0 4.385-1.097 4.385-3.014',
       },
       python: {
         color: '#3776AB',
+        transform: 'translate(21.847 21.846) scale(2.34621)',
         path: 'M11.858 0c-.978.005-1.913.088-2.736.234C6.7.662 6.26 1.558 6.26 3.21v2.182h5.725v.727H4.111c-1.664 0-3.121 1-3.577 2.903-.526 2.181-.549 3.542 0 5.82.407 1.694 1.379 2.902 3.043 2.902h1.969v-2.616c0-1.89 1.635-3.557 3.576-3.557h5.72c1.591 0 2.862-1.31 2.862-2.91v-5.45c0-1.553-1.309-2.718-2.863-2.977A18 18 0 0 0 11.858 0M8.762 1.755c.591 0 1.074.491 1.074 1.095 0 .601-.483 1.087-1.074 1.087A1.08 1.08 0 0 1 7.688 2.85c0-.604.48-1.095 1.074-1.095m9.656 4.364v2.543c0 1.971-1.671 3.63-3.577 3.63H9.122c-1.566 0-2.862 1.34-2.862 2.91v5.452c0 1.551 1.349 2.464 2.862 2.91 1.813.532 3.55.628 5.72 0 1.44-.418 2.862-1.258 2.862-2.91V18.47h-5.719v-.727h8.582c1.664 0 2.284-1.16 2.862-2.903.598-1.793.573-3.518 0-5.819-.41-1.656-1.196-2.903-2.862-2.903zm-3.216 13.807a1.08 1.08 0 0 1 1.074 1.088c0 .604-.48 1.094-1.074 1.094-.592 0-1.075-.49-1.075-1.094 0-.601.483-1.088 1.075-1.088',
       },
       windows: {
         color: '#0078D4',
+        transform: 'translate(22.000 22.000) scale(2.33333)',
         path: 'M0 3.449 9.75 2.1v9.451H0m10.949-9.602L24 0v11.4H10.949M0 12.6h9.75v9.451L0 20.699M10.949 12.6H24V24l-12.9-1.801',
       },
       network: {
         color: '#34C759',
+        transform: 'translate(13.324 16.722) scale(2.93406)',
         path: 'M12 2a3 3 0 0 0-1.4 5.65v2.2L5 13v2.1a3 3 0 1 0 2 0v-1.2l4.4-2.5v3.4a3 3 0 1 0 2 0v-3.4L18 13.9v1.2a3 3 0 1 0 2 0V13l-5.6-3.15v-2.2A3 3 0 0 0 12 2Z',
       },
       database: {
         color: '#AF52DE',
+        transform: 'translate(11.458 13.064) scale(3.21182)',
         path: 'M12 2c-4.4 0-8 1.6-8 3.5S7.6 9 12 9s8-1.6 8-3.5S16.4 2 12 2ZM4 8.4v3.1c0 1.9 3.6 3.5 8 3.5s8-1.6 8-3.5V8.4c-1.6 1.2-4.6 1.9-8 1.9s-6.4-.7-8-1.9Zm0 5.6v3.5c0 1.9 3.6 3.5 8 3.5s8-1.6 8-3.5V14c-1.6 1.2-4.6 1.9-8 1.9S5.6 15.2 4 14Z',
       },
       cloud: {
         color: '#5AC8FA',
+        transform: 'translate(7.587 12.572) scale(3.35966)',
         path: 'M18 18H7a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.5a4.75 4.75 0 0 1 0 9.5Z',
       },
       tool: {
         color: '#8E8E93',
+        transform: 'translate(13.016 15.112) scale(2.99465)',
         path: 'M14.7 2.3a5.5 5.5 0 0 0-4.9 7.9L3 17v4h4l6.8-6.8a5.5 5.5 0 0 0 7.9-4.9l-2.9 2.9-2.4-2.4 2.3-3Z',
       },
       bulb: {
         color: '#FF9F0A',
+        transform: 'translate(4.419 8.217) scale(3.79845)',
         path: 'M12 2a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2v.6h5v-.6c0-.8.4-1.5 1-2A6 6 0 0 0 12 2ZM9.5 17h5v1.2a1.8 1.8 0 0 1-1.8 1.8h-1.4a1.8 1.8 0 0 1-1.8-1.8V17Z',
       },
       cube: {
         color: '#5856D6',
+        transform: 'translate(14.582 14.582) scale(2.95146)',
         path: 'M12 2 3 7v10l9 5 9-5V7l-9-5Zm0 2.3 6.5 3.6L12 11.5 5.5 7.9 12 4.3ZM5 9.6l6 3.3v6.3l-6-3.3V9.6Zm8 9.6v-6.3l6-3.3v6.3l-6 3.3Z',
       },
       chart: {
         color: '#FF9500',
+        transform: 'translate(8.000 8.000) scale(3.50000)',
         path: 'M4 20V10h3v10H4Zm6.5 0V4h3v16h-3ZM17 20v-7h3v7h-3Z',
       },
       archive: {
         color: '#8E8E93',
+        transform: 'translate(10.402 10.402) scale(3.29983)',
         path: 'M3 4h18v4H3V4Zm1 5h16v11H4V9Zm5 3v2h6v-2H9Z',
       },
       book: {
         color: '#007AFF',
+        transform: 'translate(10.402 10.402) scale(3.29983)',
         path: 'M4 3h7a3 3 0 0 1 3 3v15a3 3 0 0 0-3-3H4V3Zm16 0h-5a3 3 0 0 0-3 3v15a3 3 0 0 1 3-3h5V3Z',
       },
       folder: {
         color: '#8E8E93',
+        transform: 'translate(10.402 10.402) scale(3.29983)',
         path: 'M3 6a2 2 0 0 1 2-2h4.5l2 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z',
       },
     }
 
-    /** Continuous-curvature squircle path for a 100×100 box (macOS icon shape). */
-    function squirclePath() {
-      // Four cubic segments; control points pull the corner outward so the
-      // curvature stays continuous instead of the hard arc of border-radius.
-      return [
-        'M50 0',
-        'C 74.5 0 88 3.2 94.4 9.6 100.8 16 100 24.7 100 50',
-        'C 100 75.3 100.8 84 94.4 90.4 88 96.8 74.5 100 50 100',
-        'C 25.5 100 12 96.8 5.6 90.4 -.8 84 0 75.3 0 50',
-        'C 0 24.7 -.8 16 5.6 9.6 12 3.2 25.5 0 50 0 Z',
-      ].join(' ')
-    }
+    /** Continuous-curvature squircle path for a 100×100 box (computed once). */
+    const SQUIRCLE_PATH = [
+      'M50 0',
+      'C 74.5 0 88 3.2 94.4 9.6 100.8 16 100 24.7 100 50',
+      'C 100 75.3 100.8 84 94.4 90.4 88 96.8 74.5 100 50 100',
+      'C 25.5 100 12 96.8 5.6 90.4 -.8 84 0 75.3 0 50',
+      'C 0 24.7 -.8 16 5.6 9.6 12 3.2 25.5 0 50 0 Z',
+    ].join(' ')
 
     /**
      * Relative luminance (WCAG) of a #rrggbb colour, 0..1.
@@ -301,114 +231,75 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    const EMOJI_RE = /^(?:\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})*(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})*)*|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3)$/u
+
     /**
-     * One icon template for every category: a neutral grey squircle tile with a
-     * soft top highlight and a hairline rim, and the brand mark centred inside
-     * in its own colour. Because the tile carries no brand colour, icons never
-     * clash with the panel theme and a new brand only needs `color` + `path`.
-     * `plain` drops the tile for inline use beside text.
+     * ONE icon template for every category. Geometry comes from static data:
+     *  - built-in brand marks: `brand.transform` (precomputed offline ink-box fit);
+     *  - uploaded SVGs: `fitViewBoxTransform(vw, vh)` over their origin-normalised viewBox.
+     * Pure render: zero DOM measurement, zero side-effects, zero mutable caches.
      */
-    function CategoryIcon({ icon, size = 15, plain = false, library }) {
+    const CategoryIcon = React.memo(function CategoryIcon({ icon, size = 15, plain = false, library }) {
       const clean = String(icon || 'folder').trim()
       if (!clean) return null
-      // An uploaded icon wins over a built-in with the same name: the user
-      // deliberately uploaded it to replace the default look.
-      const uploaded = library && library[clean.toLowerCase()]
-      if (uploaded) {
-        // Uploaded and built-in icons share one template: the same measured ink
-        // box, the same squircle. An arbitrary SVG drawn edge-to-edge would
-        // collide with the tile rim and overflow, so it gets normalised too.
-        const [uw, uh] = String(uploaded.viewBox || '0 0 24 24').split(/\s+/).map(Number).slice(2)
-        const body = String(uploaded.body || '')
-        const transform = inkTransform(measureInk(`up:${clean}:${shortHash(body)}`, body))
-          || viewBoxTransform(uw, uh)
-        const ushape = squirclePath()
-        return h('span', {
-          className: plain ? 'aw-cat-plain-upload' : 'aw-cat-tile',
-          style: plain
-            ? { width: size, height: size, color: 'var(--dsw-alias-label-secondary, #8e8e93)' }
-            : { width: size, height: size },
-          'aria-hidden': true,
-        }, plain
-          ? h('svg', {
-              width: size, height: size,
-              viewBox: '0 0 100 100',
-              'aria-hidden': true, style: { display: 'block' },
-              dangerouslySetInnerHTML: { __html: `<g transform="${transform}">${body}</g>` },
-            })
-          : h('svg', {
-              width: size, height: size, viewBox: '0 0 100 100',
-              'aria-hidden': true, style: { display: 'block' },
-            },
-              h('path', { d: ushape, className: 'aw-tile-fill' }),
-              h('path', { d: ushape, className: 'aw-tile-rim', fill: 'none', strokeWidth: '1.1' }),
-              h('g', { transform, dangerouslySetInnerHTML: { __html: body } })))
-      }
-      const known = ICONS[clean.toLowerCase()]
-      // An unknown key that is a single non-ASCII character (emoji / CJK) is
-      // rendered as that glyph; any other unknown key falls back to the
-      // generic folder mark, so a new folder never shows a stray letter.
-      if (!known && [...clean].length === 1 && clean.charCodeAt(0) > 0x2e80) {
+      const key = clean.toLowerCase()
+      const uploaded = library && library[key]
+      const known = ICONS[key]
+
+      if (!uploaded && !known && EMOJI_RE.test(clean)) {
         return h('span', {
           className: 'aw-cat-emoji',
           style: { fontSize: size * 0.78, lineHeight: 1, width: size, height: size },
           'aria-hidden': true,
-        }, [...clean][0])
+        }, clean)
       }
+
+      let transform
+      let innerNodes = null
+      let inlineHtml = null
+      if (uploaded) {
+        const [, , vw, vh] = String(uploaded.viewBox || '0 0 24 24').split(/[\s,]+/).map(Number)
+        transform = fitViewBoxTransform(vw, vh)
+        inlineHtml = String(uploaded.body || '')
+      } else {
+        const b = known || ICONS.folder
+        transform = b.transform
+        innerNodes = (b.paths || [b.path]).map((d, n) => h('path', { key: n, d, className: 'aw-mark' }))
+      }
+
+      // ONE mark wrapper for both plain & tile, uploaded & builtin: `aw-mark`
+      // supplies theme-aware default fill/stroke so unstyled paths never render black-on-dark.
+      const markNode = inlineHtml !== null
+        ? h('g', { transform, className: 'aw-mark', dangerouslySetInnerHTML: { __html: inlineHtml } })
+        : h('g', { transform }, innerNodes)
+
       const brand = known || ICONS.folder
-      const markPaths = brand.paths || [brand.path]
-      const baseBox = brand.viewBox || '0 0 24 24'
-      const [bx, by, bw, bh] = baseBox.split(/\s+/).map(Number)
-      // Measured ink box, shared by the tile and plain variants. Falls back to
-      // the viewBox only when there is no DOM to measure against.
-      const markMarkup = markPaths.map(d => `<path d="${d}" fill="currentColor"/>`).join('')
-      const transform = inkTransform(measureInk(`bi:${clean.toLowerCase()}:${shortHash(markMarkup)}`, markMarkup))
-        || viewBoxTransform(bw, bh)
-      const mark = (color, boxSize) => h('svg', {
-        width: boxSize, height: boxSize, viewBox: '0 0 100 100',
-        'aria-hidden': true, style: { display: 'block' },
-      }, h('g', { transform },
-        markPaths.map((d, n) => h('path', { key: n, d, fill: color }))))
-      if (plain) {
-        // Inline icons fill the requested size exactly. The old 92% shrank every
-        // inline icon by 8% on top of whatever size the caller asked for, which
-        // is why the same mark looked tiny next to text.
-        return h('span', { className: 'aw-cat-plain', style: { color: brand.color, width: size, height: size }, 'aria-hidden': true },
-          mark('currentColor', size))
+      const baseColor = uploaded ? '#8e8e93' : brand.color
+      const markVars = {
+        '--aw-mark': baseColor,
+        '--aw-mark-light': adaptMarkColor(baseColor, 0.75),
+        '--aw-mark-dark': (!uploaded && brand.darkColor) ? brand.darkColor : adaptMarkColor(baseColor, 0.026),
       }
-      // ---- ONE template for every category ---------------------------------
-      // The tile is the shared neutral grey; only the mark carries the brand
-      // colour. The colour is emitted as an inline CSS custom property and the
-      // fill points at it, so the dark theme can swap in a lightened variant
-      // from CSS. That keeps a single code path for all brands: a new icon
-      // needs nothing but `color` + `path`.
-      const shape = squirclePath()
+
+      if (plain) {
+        return h('span', {
+          className: 'aw-cat-plain',
+          style: { width: size, height: size, ...markVars },
+          'aria-hidden': true,
+        },
+          h('svg', { width: size, height: size, viewBox: '0 0 100 100', 'aria-hidden': true, style: { display: 'block' } }, markNode))
+      }
+
       return h('span', {
         className: 'aw-cat-tile',
-        style: {
-          width: size,
-          height: size,
-          // Same template for every brand. Only brands whose colour genuinely
-          // disappears on the tile get a nudged variant; the rest keep the
-          // official colour verbatim.
-          '--aw-mark': brand.color,
-          '--aw-mark-light': brand.lightColor || adaptMarkColor(brand.color, 0.75),
-          '--aw-mark-dark': brand.darkColor || adaptMarkColor(brand.color, 0.026),
-        },
+        style: { width: size, height: size, ...markVars },
         'aria-hidden': true,
       },
-        h('svg', { width: size, height: size, viewBox: '0 0 100 100', style: { display: 'block' } },
-          h('path', { d: shape, className: 'aw-tile-fill' }),
-          h('path', { d: shape, className: 'aw-tile-rim', fill: 'none', strokeWidth: '1.1' }),
-          h('path', {
-            d: 'M14 34 C14 18 26 8 50 8 C74 8 86 18 86 34',
-            className: 'aw-tile-gloss', fill: 'none', strokeWidth: '4', strokeLinecap: 'round',
-          }),
-          // One transform from the measured ink box: area-normalised size,
-          // optically centred. No per-brand numbers anywhere.
-          h('g', { transform },
-            markPaths.map((d, n) => h('path', { key: n, d, className: 'aw-mark' })))))
-    }
+        h('svg', { width: size, height: size, viewBox: '0 0 100 100', 'aria-hidden': true, style: { display: 'block' } },
+          h('path', { d: SQUIRCLE_PATH, className: 'aw-tile-fill' }),
+          h('path', { d: SQUIRCLE_PATH, className: 'aw-tile-rim', fill: 'none', strokeWidth: '1.1' }),
+          markNode))
+    })
 
     /* ------------------------------------------------------------------ */
     /* Markdown renderer (React nodes only, no innerHTML)                  */
@@ -416,7 +307,7 @@ window.__ModuleLoader__.load({
 
     function renderInline(text, keyPrefix) {
       const nodes = []
-      const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g
+      const pattern = /(\*\*[^*]+\*\*|`[^`]+`|!?\[[^\]]+\]\([^)]+\))/g
       let last = 0
       let match
       let i = 0
@@ -427,10 +318,22 @@ window.__ModuleLoader__.load({
         if (token.startsWith('**')) nodes.push(h('strong', { key }, renderInline(token.slice(2, -2), key)))
         else if (token.startsWith('`')) nodes.push(h('code', { key, className: 'aw-code-inline' }, token.slice(1, -1)))
         else {
+          const img = token.match(/^!\[([^\]]*)\]\(([^)]+)\)$/)
           const link = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/)
-          if (link && /^https?:\/\//i.test(link[2])) nodes.push(h('a', { key, href: link[2], target: '_blank', rel: 'noreferrer noopener' }, link[1]))
-          else if (link) nodes.push(h('span', { key, title: link[2] }, link[1]))
-          else nodes.push(token)
+          if (img) {
+            // Remote http(s) images render inline (lazy, no referrer); local
+            // relative paths are shown as a labelled placeholder (never fetch
+            // arbitrary local paths through a viewer URL).
+            if (/^https?:\/\//i.test(img[2])) {
+              nodes.push(h('img', { key, src: img[2], alt: img[1] || '', title: img[1] || img[2], loading: 'lazy', referrerPolicy: 'no-referrer', className: 'aw-md-img' }))
+            } else {
+              nodes.push(h('span', { key, className: 'aw-md-missing-img', title: '本地相对路径图片不支持预览' }, `[图片：${img[1] || img[2]}]`))
+            }
+          } else if (link && /^https?:\/\//i.test(link[2])) {
+            nodes.push(h('a', { key, href: link[2], target: '_blank', rel: 'noreferrer noopener' }, link[1]))
+          } else if (link) {
+            nodes.push(h('span', { key, title: link[2] }, link[1]))
+          } else nodes.push(token)
         }
         last = match.index + token.length
       }
@@ -438,12 +341,7 @@ window.__ModuleLoader__.load({
       return nodes
     }
 
-    /*
-     * Collapse only genuinely huge fences. The first pass used 14 lines, which
-     * folded ordinary 16-line config snippets and turned a short note into a
-     * pile of "expand" buttons. 80 lines / 4000 chars is the size where a fence
-     * actually dominates the screen.
-     */
+    // Collapse only fences that dominate the screen (>80 lines or >4000 chars).
     const COLLAPSE_MIN_LINES = 80
     const COLLAPSE_MIN_CHARS = 4000
     const COLLAPSED_HEIGHT = 330
@@ -462,12 +360,6 @@ window.__ModuleLoader__.load({
       const preRef = useRef(null)
       const lineCount = code.split('\n').length
       const collapsible = lineCount > COLLAPSE_MIN_LINES || code.length > COLLAPSE_MIN_CHARS
-
-      useEffect(() => {
-        if (state === 'idle') return
-        const timer = setTimeout(() => setState('idle'), 1800)
-        return () => clearTimeout(timer)
-      }, [state])
 
       const copy = async () => {
         try {
@@ -502,11 +394,14 @@ window.__ModuleLoader__.load({
           type: 'button',
           className: `aw-copy${state === 'copied' ? ' done' : ''}`,
           onClick: copy,
+          onBlur: () => setState('idle'),
+          onMouseLeave: () => setState('idle'), // no auto-reset timer — resets on mouse leave / blur
           title: '复制全部代码',
           'aria-label': '复制代码',
         }, label),
         h('div', {
-          className: collapsible ? 'aw-code-view aw-code-view-collapsed' : 'aw-code-view',
+          // The collapsed class carries the bottom fade mask; omitted when expanded.
+          className: collapsible && !expanded ? 'aw-code-view aw-code-view-collapsed' : 'aw-code-view',
           style: collapsible && !expanded ? { maxHeight: `${COLLAPSED_HEIGHT}px` } : undefined,
         }, h('pre', { className: 'aw-code-block', ref: preRef }, h('code', null, code))),
         collapsible ? h('button', {
@@ -517,74 +412,101 @@ window.__ModuleLoader__.load({
         }, expanded ? '收起代码' : `展开全部代码（${lineCount} 行）`) : null)
     }
 
+    /**
+     * THE single block-line classifier: returns `{ type, ...meta }` for ONE line.
+     * Every branch of `Markdown` below corresponds 1:1 to a `type` here — there is no second parser.
+     * Each branch consumes its own line type, so `index` always advances.
+     * Body headings render at `level + 1` (capped at h6) to stay below the panel's own h1.
+     */
+    function classifyBlockLine(line) {
+      const fenceOpen = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/)
+      if (fenceOpen) return { type: 'fence', ch: fenceOpen[1][0], len: fenceOpen[1].length }
+      const heading = line.match(/^(#{1,6})\s+(.*)$/)
+      if (heading) return { type: 'heading', level: Math.min(6, heading[1].length + 1), text: heading[2] }
+      if (/^\s*(?:[-*_]\s*){3,}$/.test(line)) return { type: 'hr' }
+      const ul = line.match(/^\s*[-*+]\s+(.*)$/)
+      if (ul) return { type: 'ul', item: ul[1] }
+      const ol = line.match(/^\s*\d+\.\s+(.*)$/)
+      if (ol) return { type: 'ol', item: ol[1] }
+      if (/^\s*\|.*\|\s*$/.test(line)) return { type: 'table' }
+      const q = line.match(/^\s*>\s?(.*)$/)
+      if (q) return { type: 'quote', text: q[1] }
+      if (!line.trim()) return { type: 'blank' }
+      return { type: 'text', text: line }
+    }
+
     function Markdown({ text }) {
       const lines = String(text || '').split(/\r?\n/)
+      const types = lines.map(classifyBlockLine)
       const blocks = []
       let index = 0
       while (index < lines.length) {
-        const line = lines[index]
-        if (/^\s*```/.test(line)) {
+        const cur = types[index]
+        const key = `b${blocks.length}`
+        if (cur.type === 'blank') { index += 1; continue }
+        if (cur.type === 'fence') {
           const code = []
           index += 1
-          while (index < lines.length && !/^\s*```/.test(lines[index])) { code.push(lines[index]); index += 1 }
-          index += 1
-          blocks.push(h(CodeBlock, { key: `b${blocks.length}`, code: code.join('\n') }))
-          continue
-        }
-        const heading = line.match(/^(#{1,6})\s+(.*)$/)
-        if (heading) {
-          const level = Math.min(6, heading[1].length + 1)
-          blocks.push(h(`h${level}`, { key: `b${blocks.length}`, className: 'aw-md-heading' }, renderInline(heading[2], `h${blocks.length}`)))
-          index += 1
-          continue
-        }
-        if (/^\s*(?:[-*_]\s*){3,}$/.test(line)) {
-          blocks.push(h('hr', { key: `b${blocks.length}`, className: 'aw-md-rule' }))
-          index += 1
-          continue
-        }
-        if (/^\s*[-*+]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)) {
-          const ordered = /^\s*\d+\.\s+/.test(line)
-          const items = []
-          while (index < lines.length && (/^\s*[-*+]\s+/.test(lines[index]) || /^\s*\d+\.\s+/.test(lines[index]))) {
-            items.push(lines[index].replace(/^\s*(?:[-*+]|\d+\.)\s+/, ''))
+          while (index < lines.length) {
+            const m = lines[index].match(/^\s{0,3}(`{3,}|~{3,})\s*$/)
+            if (m && m[1][0] === cur.ch && m[1].length >= cur.len) { index += 1; break }
+            code.push(lines[index])
             index += 1
           }
-          blocks.push(h(ordered ? 'ol' : 'ul', { key: `b${blocks.length}`, className: 'aw-md-list' },
+          blocks.push(h(CodeBlock, { key, code: code.join('\n') }))
+          continue
+        }
+        if (cur.type === 'heading') {
+          blocks.push(h(`h${cur.level}`, { key, className: 'aw-md-heading' }, renderInline(cur.text, `h${blocks.length}`)))
+          index += 1
+          continue
+        }
+        if (cur.type === 'hr') {
+          blocks.push(h('hr', { key, className: 'aw-md-rule' }))
+          index += 1
+          continue
+        }
+        if (cur.type === 'ul' || cur.type === 'ol') {
+          const items = []
+          while (index < lines.length && (types[index].type === 'ul' || types[index].type === 'ol')) {
+            items.push(types[index].item)
+            index += 1
+          }
+          blocks.push(h(cur.type === 'ol' ? 'ol' : 'ul', { key, className: 'aw-md-list' },
             items.map((item, n) => h('li', { key: n }, renderInline(item, `l${blocks.length}-${n}`)))))
           continue
         }
-        if (/^\s*\|.*\|\s*$/.test(line)) {
+        if (cur.type === 'table') {
           const rows = []
-          while (index < lines.length && /^\s*\|.*\|\s*$/.test(lines[index])) {
+          while (index < lines.length && types[index].type === 'table') {
             const cells = lines[index].trim().replace(/^\||\|$/g, '').split('|').map(cell => cell.trim())
             if (!cells.every(cell => /^:?-{2,}:?$/.test(cell))) rows.push(cells)
             index += 1
           }
           if (rows.length) {
-            blocks.push(h('div', { key: `b${blocks.length}`, className: 'aw-table-wrap' },
+            blocks.push(h('div', { key, className: 'aw-table-wrap' },
               h('table', { className: 'aw-md-table' },
                 h('tbody', null, rows.map((cells, r) => h('tr', { key: r },
                   cells.map((cell, c) => h(r === 0 ? 'th' : 'td', { key: c }, renderInline(cell, `t${r}-${c}`)))))))))
           }
           continue
         }
-        if (/^\s*>\s?/.test(line)) {
+        if (cur.type === 'quote') {
           const quote = []
-          while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
-            quote.push(lines[index].replace(/^\s*>\s?/, ''))
+          while (index < lines.length && types[index].type === 'quote') {
+            quote.push(types[index].text)
             index += 1
           }
-          blocks.push(h('blockquote', { key: `b${blocks.length}`, className: 'aw-md-quote' }, renderInline(quote.join(' '), `q${blocks.length}`)))
+          blocks.push(h('blockquote', { key, className: 'aw-md-quote' }, renderInline(quote.join(' '), `q${blocks.length}`)))
           continue
         }
-        if (!line.trim()) { index += 1; continue }
+        // `cur.type === 'text'`: consume all consecutive `text` lines (at least 1, so index always advances).
         const paragraph = []
-        while (index < lines.length && lines[index].trim() && !/^(#{1,6}\s|\s*```|\s*[-*+]\s|\s*\d+\.\s|\s*>|\s*\|)/.test(lines[index])) {
+        while (index < lines.length && types[index].type === 'text') {
           paragraph.push(lines[index])
           index += 1
         }
-        blocks.push(h('p', { key: `b${blocks.length}`, className: 'aw-md-p' }, renderInline(paragraph.join(' '), `p${blocks.length}`)))
+        blocks.push(h('p', { key, className: 'aw-md-p' }, renderInline(paragraph.join(' '), `p${blocks.length}`)))
       }
       return h('div', { className: 'aw-markdown' }, blocks)
     }
@@ -598,9 +520,9 @@ window.__ModuleLoader__.load({
       body[data-ds-dark-theme] .aw-root { --aw-blue: var(--dsw-alias-button-info-fill, #0a84ff); --aw-on-blue: #ffffff; --aw-surface: var(--dsw-alias-bg-layer-1, #1c1c1e); --aw-surface-2: var(--dsw-alias-bg-layer-2, #2c2c2e); --aw-hairline: var(--dsw-alias-border-l1, rgba(84,84,88,.55)); }
       .aw-root * { box-sizing: border-box; }
       .aw-root button, .aw-root input, .aw-root textarea, .aw-root select { font-family: inherit; font-size: inherit; }
-      .aw-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 22px 22px 12px; }
-      .aw-title { font-size: calc(var(--aw-fs) * 1.42); font-weight: 700; letter-spacing: -0.5px; margin: 0; color: var(--dsw-alias-label-primary, #1c1c1e); }
-      .aw-subtitle { font-size: calc(var(--aw-fs) * 0.76); font-weight: 400; color: var(--dsw-alias-label-secondary, #8e8e93); margin: 4px 0 0; letter-spacing: -.1px; }
+      .aw-header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 14px 20px; padding: 20px 24px 14px; }
+      .aw-title { font-size: 22px; line-height: 1.25; font-weight: 700; letter-spacing: -.4px; margin: 0; color: var(--dsw-alias-label-primary, #1c1c1e); }
+      .aw-subtitle { font-size: 13px; line-height: 1.45; font-weight: 400; color: var(--dsw-alias-label-secondary, #8e8e93); margin: 6px 0 0; }
       /* One toolbar button geometry shared by 返回 / 新建 — only fill differs. */
       .aw-tb {
         display: inline-flex; align-items: center; justify-content: center; gap: 5px;
@@ -621,13 +543,12 @@ window.__ModuleLoader__.load({
       .aw-tb.primary { background: var(--aw-blue); color: var(--aw-on-blue); }
       .aw-tb.primary:hover { filter: brightness(1.06); }
       .aw-tb.primary:active { filter: brightness(.95); }
-      .aw-body { flex: 1; overflow-y: auto; padding: 2px 22px 26px; }
+      .aw-body { flex: 1; overflow-y: auto; padding: 2px 24px 26px; }
       .aw-upper { flex: 1; min-height: 0; display: flex; flex-direction: column; }
       .aw-upper .aw-body { flex: 1; min-height: 0; }
       /* Home screen: as many fixed 80px columns as the panel can hold, icon on
-         top, caption underneath. Columns keep their natural 80px instead of
-         stretching (1fr used to spread two tiles ~400px apart), but the COUNT
-         is driven by the panel width rather than hard-coded to four. */
+         top, caption underneath. Columns keep their natural 80px rather than
+         stretching, and the COUNT follows the panel width. */
       .aw-grid { display: grid; grid-template-columns: repeat(auto-fill, 80px); gap: 14px 10px; padding: 6px 2px 4px; justify-content: start; }
       .aw-card { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--dsw-alias-label-primary, #1c1c1e); cursor: pointer; min-width: 0; transition: transform .12s ease; }
       .aw-card:hover { transform: translateY(-2px); }
@@ -644,11 +565,9 @@ window.__ModuleLoader__.load({
          colour. A new icon only supplies a brand colour for the mark. */
       .aw-tile-fill { fill: var(--aw-tile-bg, rgba(120,120,128,.16)); }
       .aw-tile-rim { stroke: var(--aw-tile-rim, rgba(120,120,128,.30)); }
-      .aw-tile-gloss { stroke: var(--aw-tile-gloss, rgba(255,255,255,.42)); }
       body[data-ds-dark-theme] .aw-cat-tile {
         --aw-tile-bg: rgba(255,255,255,.10);
         --aw-tile-rim: rgba(255,255,255,.16);
-        --aw-tile-gloss: rgba(255,255,255,.16);
       }
       /* The brand mark reads its colour from the per-icon --aw-mark variable.
          In dark mode the same hue is lightened so it stays legible on the dark
@@ -732,7 +651,7 @@ window.__ModuleLoader__.load({
       .aw-btn:hover { filter: brightness(.97); }
       .aw-btn:active { transform: scale(.975); }
       .aw-btn.primary {
-        background: var(--aw-blue); color: var(--aw-on-blue); box-shadow: none;
+        background: var(--aw-blue); color: var(--aw-on-blue);
         box-shadow: 0 1px 1.5px rgba(0,0,0,.14), inset 0 .5px 0 rgba(255,255,255,.34);
       }
       .aw-btn.primary:hover { filter: brightness(1.06); }
@@ -749,6 +668,8 @@ window.__ModuleLoader__.load({
       .aw-markdown > *:first-child { margin-top: 0; }
       .aw-markdown > *:last-child { margin-bottom: 0; }
       .aw-md-heading { margin: 24px 0 10px; font-weight: 700; letter-spacing: -.2px; }
+      .aw-md-img { max-width: 100%; height: auto; border-radius: 8px; display: block; margin: 10px 0; }
+      .aw-md-missing-img { font-size: 0.86em; color: var(--dsw-alias-label-secondary, #8e8e93); background: var(--aw-surface-2); padding: 1px 6px; border-radius: 4px; }
       h2.aw-md-heading { font-size: calc(var(--aw-fs) * 1.34); }
       h3.aw-md-heading { font-size: calc(var(--aw-fs) * 1.14); }
       h4.aw-md-heading { font-size: calc(var(--aw-fs) * 1.02); }
@@ -822,16 +743,30 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------------ */
 
     function Modal({ title, onClose, children, footer, busy, footerStacked }) {
+      // `onClose` is a fresh arrow function on every parent render. Keeping it in
+      // a ref means the global keydown listener is attached once instead of
+      // being torn down and re-added on every keystroke in the panel.
+      const closeRef = useRef(onClose)
+      closeRef.current = onClose
       useEffect(() => {
-        const onKey = (event) => { if (event.key === 'Escape' && !busy) onClose() }
-        window.addEventListener('keydown', onKey)
-        return () => window.removeEventListener('keydown', onKey)
-      }, [onClose, busy])
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return
+          // The dialog owns Escape while it is open. Without this the host's
+          // global shortcut handler (close panel / stop the reply) also fired on
+          // the same bubbling event, so one keypress did two things.
+          event.stopPropagation()
+          if (!busy) closeRef.current()
+        }
+        // Capture phase: this runs before any bubble-phase listener on
+        // document/body, so the host never sees the Escape that closed a dialog.
+        window.addEventListener('keydown', onKey, true)
+        return () => window.removeEventListener('keydown', onKey, true)
+      }, [busy])
       return h('div', { className: 'aw-modal-mask', onMouseDown: (e) => { if (e.target === e.currentTarget && !busy) onClose() } },
         h('div', { className: 'aw-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
           h('div', { className: 'aw-modal-head' },
             h('h2', { className: 'aw-modal-title' }, title),
-            h('button', { className: 'aw-icon-btn', type: 'button', title: '关闭', onClick: onClose }, '✕')),
+            h('button', { className: 'aw-icon-btn', type: 'button', title: '关闭', disabled: busy, onClick: () => { if (!busy) onClose() } }, '✕')),
           h('div', { className: 'aw-modal-body' }, children),
           footer ? h('div', { className: `aw-footer${footerStacked ? ' aw-footer-stacked' : ''}` }, footer) : null))
     }
@@ -840,7 +775,7 @@ window.__ModuleLoader__.load({
      * Create a category from the panel. The number is assigned by the host and
      * is permanent — this dialog only collects the presentation fields.
      */
-    function CategoryComposer({ categories, library, onClose, onCreated }) {
+    function CategoryComposer({ library, onClose, onCreated }) {
       const [label, setLabel] = useState('')
       const [icon, setIcon] = useState('folder')
       const [keywords, setKeywords] = useState('')
@@ -868,7 +803,7 @@ window.__ModuleLoader__.load({
         footer: [
           h('span', { className: 'aw-hint' }, '编号由系统分配，永久不变；名称和图标以后随时可改'),
           h('span', { className: 'aw-spacer' }),
-          h('button', { className: 'aw-btn', type: 'button', onClick: onClose }, '取消'),
+          h('button', { className: 'aw-btn', type: 'button', disabled: saving, onClick: () => { if (!saving) onClose() } }, '取消'),
           h('button', { className: 'aw-btn primary', type: 'button', disabled: saving || !label.trim(), onClick: submit }, saving ? '创建中…' : '创建'),
         ],
       },
@@ -934,7 +869,7 @@ window.__ModuleLoader__.load({
         footer: [
           h('span', { className: 'aw-hint' }, category ? '保存到所选分类' : '不选分类时按关键词自动归类，分不进去的放归档'),
           h('span', { className: 'aw-spacer' }),
-          h('button', { className: 'aw-btn', type: 'button', onClick: onClose }, '取消'),
+          h('button', { className: 'aw-btn', type: 'button', disabled: saving, onClick: () => { if (!saving) onClose() } }, '取消'),
           h('button', { className: 'aw-btn primary', type: 'button', disabled: saving || !content.trim(), onClick: submit }, saving ? '保存中…' : '保存'),
         ],
       },
@@ -955,32 +890,148 @@ window.__ModuleLoader__.load({
         error ? h('div', { className: 'aw-error' }, error) : null)
     }
 
-    function ArticleView({ article, categories, library, onClose, onUpdated, onDeleted }) {
-      const [editing, setEditing] = useState(false)
-      const [title, setTitle] = useState(article.title)
-      const [content, setContent] = useState(article.body)
-      const [tags, setTags] = useState(article.tags.join(', '))
-      const [category, setCategory] = useState(article.category)
-      const [pinned, setPinned] = useState(Boolean(article.pinned))
+    /**
+     * Read-only body renderer. Owns ONLY `{ body, loading, error }` and re-pulls
+     * when `articleId` or `version` (article `rev` hash) changes.
+     * `override` lets a just-saved edit paint immediately without waiting for SSE.
+     */
+    function ArticleReader({ articleId, version, overrideBody }) {
+      const [state, setState] = useState({ body: '', loading: true, error: '' })
+      useEffect(() => {
+        let alive = true
+        setState({ body: '', loading: true, error: '' })
+        call('get', { id: articleId }).then((res) => {
+          if (!alive) return
+          if (res?.ok && res.article) setState({ body: String(res.article.body || ''), loading: false, error: '' })
+          else setState({ body: '', loading: false, error: res?.error || '读取正文失败' })
+        }).catch((err) => { if (alive) setState({ body: '', loading: false, error: String(err?.message || err) }) })
+        return () => { alive = false }
+      }, [articleId, version])
+
+      if (overrideBody !== undefined && overrideBody !== null) return h(Markdown, { text: overrideBody })
+      if (state.loading) return h('div', { className: 'aw-empty' }, '读取正文…')
+      if (state.error) return h('div', { className: 'aw-error' }, state.error)
+      return h(Markdown, { text: state.body })
+    }
+
+    /**
+     * Edit form mounted ONLY when the user enters edit mode (`key` remounts on
+     * conflict reload). Initial `draft` + `baseRev` are seeded ONCE from `base`
+     * (fetched by `beginEdit`), and background SSE updates NEVER touch it.
+     * Reports save result back through `onSaved(result, freshBody)` and cancel
+     * through `onCancel()`.
+     */
+    function ArticleEditor({ base, categories, onCancel, onSaved }) {
+      const [draft, setDraft] = useState(() => ({
+        title: base.title || '',
+        tags: (base.tags || []).join(', '),
+        category: base.category || '',
+        pinned: Boolean(base.pinned),
+        content: String(base.body || ''),
+      }))
+      const [baseRev, setBaseRev] = useState(base.rev || '')
+      const [conflict, setConflict] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const patchDraft = (patch) => setDraft(current => ({ ...current, ...patch }))
+
+      const save = async (forceOverwrite = false) => {
+        if (busy) return
+        setBusy(true)
+        setError('')
+        const savedContent = draft.content.trim()
+        const result = await call('update', {
+          id: base.id,
+          title: draft.title.trim(),
+          content: savedContent,
+          category: draft.category,
+          pinned: draft.pinned,
+          tags: draft.tags.split(/[,，\s]+/).map(t => t.trim()).filter(Boolean),
+          ...(baseRev ? { baseRev: forceOverwrite ? (conflict?.article?.rev || baseRev) : baseRev } : {}),
+        })
+        setBusy(false)
+        if (result?.conflict) {
+          setConflict(result)
+          setError(result.error || '文章已被修改')
+          return
+        }
+        if (result?.ok) {
+          onSaved(result, savedContent)
+        } else {
+          setError(result?.error || '更新失败')
+        }
+      }
+
+      return h('div', null,
+        h('label', { className: 'aw-label' }, '标题'),
+        h('input', { className: 'aw-input', value: draft.title, onChange: e => patchDraft({ title: e.target.value }) }),
+        h('label', { className: 'aw-label', style: { marginTop: 13 } }, '归属分类'),
+        h('select', { className: 'aw-select', value: draft.category, onChange: e => patchDraft({ category: e.target.value }) },
+          categories.map(item => h('option', { key: item.key, value: item.key }, item.label))),
+        h('label', { className: 'aw-label', style: { marginTop: 13 } }, '标签（逗号分隔）'),
+        h('input', { className: 'aw-input', value: draft.tags, onChange: e => patchDraft({ tags: e.target.value }) }),
+        h('label', { className: 'aw-check', style: { marginTop: 13 } },
+          h('input', { type: 'checkbox', checked: draft.pinned, onChange: e => patchDraft({ pinned: e.target.checked }) }),
+          h('span', null, '置顶到本分类最前')),
+        h('label', { className: 'aw-label', style: { marginTop: 13 } }, '正文（Markdown）'),
+        h('textarea', { className: 'aw-textarea', value: draft.content, onChange: e => patchDraft({ content: e.target.value }) }),
+        error ? h('div', { className: 'aw-error', style: { marginTop: 10 } }, error) : null,
+        conflict ? h('div', { className: 'aw-error', style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+          h('span', null, '磁盘上的文章已被更新：'),
+          h('button', {
+            className: 'aw-btn', type: 'button', disabled: busy,
+            onClick: () => {
+              const fresh = conflict.article
+              if (!fresh) return
+              // In-place reset from the conflict's latest article; baseRev advances so the next save targets the fresh revision.
+              setDraft({
+                title: fresh.title || '', tags: (fresh.tags || []).join(', '),
+                category: fresh.category || '', pinned: Boolean(fresh.pinned), content: fresh.body || '',
+              })
+              setBaseRev(fresh.rev || '')
+              setConflict(null)
+              setError('')
+            },
+          }, '加载最新版本'),
+          h('button', {
+            className: 'aw-btn danger', type: 'button', disabled: busy,
+            onClick: () => save(true),
+          }, '仍用我的草稿覆盖')) : null,
+        // Local save/cancel action bar inside the editor (so Editor owns busy/draft lifecycle 100%)
+        h('div', { className: 'aw-foot-actions', style: { marginTop: 14 } },
+          h('button', { className: 'aw-btn', type: 'button', disabled: busy, onClick: onCancel }, '取消'),
+          h('button', { className: 'aw-btn primary', type: 'button', disabled: busy, onClick: () => save(false) }, busy ? '保存中…' : '保存')))
+    }
+
+    /**
+     * Modal shell for one article. Holds ONLY cross-mode shell state:
+     * `editSession` (`null` when reading, `{ base }` while editing — remount of
+     * `ArticleEditor` is keyed by `${base.id}:${base.rev}`), `confirming`, `busy`,
+     * and `overrideBody` (immediate post-save body display).
+     */
+    function ArticleView({ article, categories, library, revision, onClose, onUpdated, onDeleted }) {
+      const [editSession, setEditSession] = useState(null)
+      const [overrideBody, setOverrideBody] = useState(null)
       const [error, setError] = useState('')
       const [busy, setBusy] = useState(false)
       const [confirming, setConfirming] = useState(false)
-      const meta = categories.find(item => item.key === article.category) || { label: article.category, icon: 'folder', no: article.category }
+      const editing = Boolean(editSession)
+      const meta = categories.find(item => item.key === article.category) || { label: article.categoryLabel || article.category, icon: 'folder' }
+      // Any server snapshot revision bump clears overrideBody so SSE truth wins next tick.
+      useEffect(() => { setOverrideBody(null) }, [revision])
 
-      const save = async () => {
+      const beginEdit = async () => {
+        if (busy) return
         setBusy(true)
         setError('')
-        const result = await call('update', {
-          id: article.id,
-          title: title.trim(),
-            content: content.trim(),
-            category,
-            pinned,
-            tags: tags.split(/[,，\s]+/).map(t => t.trim()).filter(Boolean),
-          })
+        const res = await call('get', { id: article.id })
         setBusy(false)
-        if (result?.ok) { setEditing(false); onUpdated(result) }
-        else setError(result?.error || '更新失败')
+        if (!res?.ok || !res.article) {
+          setError(res?.error || '正文已变化，但刷新最新内容失败，请重试')
+          return
+        }
+        setOverrideBody(null)
+        setEditSession({ base: res.article })
       }
       const remove = async () => {
         setBusy(true)
@@ -989,25 +1040,26 @@ window.__ModuleLoader__.load({
         if (result?.ok) { setConfirming(false); onDeleted(article.id) }
         else setError(result?.error || '删除失败')
       }
+      const handleSaved = async (result, savedContent) => {
+        setEditSession(null)
+        setOverrideBody(savedContent)
+        setError('')
+        await onUpdated(result)
+      }
+
       return h(Modal, {
         title: editing ? '编辑条目' : article.title,
         onClose,
         busy,
         footerStacked: true,
         footer: [
-          // Row 1: which project / which date / which file. Row 2: the buttons,
-          // flush right. The absolute path is the long part, so it gets
-          // min-width:0 + ellipsis instead of pushing the buttons around.
           h('div', { className: 'aw-foot-meta' },
             h('span', { className: 'aw-foot-cat' },
-              // Inline icons now fill `size` exactly (no 92% shrink). This row's
-              // label inherits the panel's ~15px font, so the mark needs to be
-              // visibly larger than the text: 20px.
               h(CategoryIcon, { icon: meta.icon, size: 20, plain: true, library }),
               meta.label),
             article.date ? h('span', { className: 'aw-path', style: { flex: 'none' } }, formatDate(article.date)) : null,
-            h('span', { className: 'aw-path aw-foot-file', title: article.path }, article.path)),
-          h('div', { className: 'aw-foot-actions' },
+            article.path ? h('span', { className: 'aw-path aw-foot-file', title: article.path }, article.path) : null),
+          !editing ? h('div', { className: 'aw-foot-actions' },
             h('button', {
               className: `aw-btn aw-pin-toggle${article.pinned ? ' on' : ''}`,
               type: 'button',
@@ -1021,35 +1073,29 @@ window.__ModuleLoader__.load({
                 else setError(result?.error || '置顶失败')
               },
             }, article.pinned ? '已置顶' : '置顶'),
-            !editing ? h('button', { className: 'aw-btn', type: 'button', onClick: () => setEditing(true) }, '编辑') : null,
+            h('button', { className: 'aw-btn', type: 'button', disabled: busy, onClick: beginEdit }, '编辑'),
             confirming
               ? h('button', { className: 'aw-btn danger', type: 'button', disabled: busy, onClick: remove }, busy ? '删除中…' : '确认删除')
               : h('button', { className: 'aw-btn', type: 'button', disabled: busy, onClick: () => setConfirming(true) }, '删除'),
-            confirming ? h('button', { className: 'aw-btn', type: 'button', disabled: busy, onClick: () => setConfirming(false) }, '取消') : null,
-            editing
-              ? h('button', { className: 'aw-btn primary', type: 'button', disabled: busy, onClick: save }, busy ? '保存中…' : '保存')
-              : h('button', { className: 'aw-btn primary', type: 'button', onClick: onClose }, '完成')),
+            confirming
+              ? h('button', { className: 'aw-btn', type: 'button', disabled: busy, onClick: () => setConfirming(false) }, '取消')
+              : null,
+            h('button', { className: 'aw-btn primary', type: 'button', onClick: onClose }, '完成')) : null,
         ],
       },
         h('div', { className: 'aw-meta' },
-          article.tags.map(tag => h('span', { className: 'aw-path', key: tag }, `#${tag}`))),
+          (article.tags || []).map(tag => h('span', { className: 'aw-path', key: tag }, `#${tag}`))),
         confirming ? h('div', { className: 'aw-error' }, `删除后无法恢复。确定删除「${article.title}」？`) : null,
-        editing
-          ? h('div', null,
-              h('label', { className: 'aw-label' }, '标题'),
-              h('input', { className: 'aw-input', value: title, onChange: e => setTitle(e.target.value) }),
-              h('label', { className: 'aw-label', style: { marginTop: 13 } }, '归属分类'),
-              h('select', { className: 'aw-select', value: category, onChange: e => setCategory(e.target.value) },
-                categories.map(item => h('option', { key: item.key, value: item.key }, item.label))),
-              h('label', { className: 'aw-label', style: { marginTop: 13 } }, '标签（逗号分隔）'),
-              h('input', { className: 'aw-input', value: tags, onChange: e => setTags(e.target.value) }),
-              h('label', { className: 'aw-check', style: { marginTop: 13 } },
-                h('input', { type: 'checkbox', checked: pinned, onChange: e => setPinned(e.target.checked) }),
-                h('span', null, '置顶到本分类最前')),
-              h('label', { className: 'aw-label', style: { marginTop: 13 } }, '正文（Markdown）'),
-              h('textarea', { className: 'aw-textarea', value: content, onChange: e => setContent(e.target.value) }))
-          : h(Markdown, { text: article.body }),
-        error ? h('div', { className: 'aw-error' }, error) : null)
+        error ? h('div', { className: 'aw-error' }, error) : null,
+        editSession
+          ? h(ArticleEditor, {
+              key: `${editSession.base.id}:${editSession.base.rev || ''}`,
+              base: editSession.base,
+              categories,
+              onCancel: () => { setEditSession(null); setOverrideBody(null); setError('') },
+              onSaved: handleSaved,
+            })
+          : h(ArticleReader, { articleId: article.id, version: article.rev || '', overrideBody }))
     }
 
     function WikiPanel() {
@@ -1062,56 +1108,77 @@ window.__ModuleLoader__.load({
       const [categoryComposerOpen, setCategoryComposerOpen] = useState(false)
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
-      const mounted = useRef(true)
-      const lastFingerprint = useRef('')
+      // Notice clears on next navigation / action / click on the banner (NO setTimeout auto-dismiss timer).
 
-      useEffect(() => {
-        if (!notice) return
-        const timer = setTimeout(() => setNotice(''), 2600)
-        return () => clearTimeout(timer)
-      }, [notice])
-
-      useEffect(() => {
-        mounted.current = true
-        const refresh = () => call('snapshot').then((snap) => {
-          if (!mounted.current) return
-          if (!snap || !Array.isArray(snap.articles)) {
-            setLoading(false)
-            setError(snap?.error || '读取知识库失败')
-            return
-          }
-          const fingerprint = JSON.stringify([
-            snap.articles.map(item => [item.id, item.title, item.summary, item.category]),
-            snap.categories.map(item => [item.key, item.no || item.key, item.label, item.icon, item.dir, item.count]),
-            // Uploaded icons are part of what the panel draws. Without them in
-            // the fingerprint, replacing an icon file changes nothing here, so
-            // `setSnapshot` never runs and the old artwork stays on screen
-            // until some unrelated article or category also changes.
-            Object.entries(snap.icons || {})
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([key, value]) => [key, value.viewBox, value.body]),
-          ])
-          if (fingerprint !== lastFingerprint.current) {
-            lastFingerprint.current = fingerprint
-            setSnapshot(snap)
-          }
-          setError('')
+      // Single snapshot-commit function shared by SSE push and `refreshNow()`.
+      // `revision` monotonicity is only enforced WITHIN the same `instanceId`: after a Host/plugin
+      // reload a fresh instance starts at revision 0 and MUST still be accepted.
+      const applySnap = React.useCallback((snap) => {
+        if (!snap || !Array.isArray(snap.articles)) {
           setLoading(false)
-        }).catch((err) => {
-          if (!mounted.current) return
-          setLoading(false)
-          setError(String(err?.message || err))
-        })
-        refresh()
-        const onFocus = () => { refresh() }
-        window.addEventListener('focus', onFocus)
-        const timer = setInterval(refresh, 2000)
-        return () => {
-          mounted.current = false
-          clearInterval(timer)
-          window.removeEventListener('focus', onFocus)
+          setError(snap?.error || '读取知识库失败')
+          return false
         }
+        setSnapshot((prev) => {
+          const sameInstance = !prev?.instanceId || !snap.instanceId || prev.instanceId === snap.instanceId
+          if (!sameInstance) return snap
+          if (Number.isInteger(snap.revision) && Number.isInteger(prev?.revision) && snap.revision < prev.revision) return prev
+          if (Number.isInteger(snap.revision) && prev?.revision === snap.revision) return prev
+          return snap
+        })
+        setError('')
+        setLoading(false)
+        return true
       }, [])
+
+      // Re-query search when the keyword changes OR any article's `(id, rev)` changes (add/remove/edit/move) —
+      // computed via useMemo from primitive fields so it is a STABLE string (never triggers on category/icon-only bumps).
+      const articlesRevSignature = useMemo(
+        () => (snapshot.articles || []).map(a => `${a.id}:${a.rev || ''}`).join(','),
+        [snapshot.articles],
+      )
+      useEffect(() => {
+        // Pure server-push + event-driven fallback (ZERO setTimeout/setInterval timers):
+        // on SSE error (while browser EventSource auto-reconnects), fetch one snapshot immediately
+        // via a single-flight guard; also re-pull on window `focus` and browser `online`.
+        let disposed = false
+        let fallbackInFlight = false
+        let es
+        try {
+          es = new EventSource('/api/wiki/stream')
+        } catch (err) {
+          setLoading(false)
+          setError(String(err?.message || err || '无法建立实时连接'))
+          call('snapshot').then((s) => { if (!disposed && s?.ok) applySnap(s) }).catch(() => {})
+          return () => { disposed = true }
+        }
+        const pullSnapshotNow = () => {
+          if (disposed || fallbackInFlight) return
+          fallbackInFlight = true
+          call('snapshot').then((s) => { if (!disposed && s?.ok) applySnap(s) })
+            .catch(() => {})
+            .finally(() => { fallbackInFlight = false })
+        }
+        es.onopen = () => {
+          if (disposed) return
+          setError('')
+        }
+        es.onerror = () => {
+          if (disposed) return
+          pullSnapshotNow()
+        }
+        window.addEventListener('focus', pullSnapshotNow)
+        window.addEventListener('online', pullSnapshotNow)
+        es.addEventListener('snapshot', (ev) => {
+          try { applySnap(JSON.parse(ev.data)) } catch { /* malformed frame ignored */ }
+        })
+        return () => {
+          disposed = true
+          window.removeEventListener('focus', pullSnapshotNow)
+          window.removeEventListener('online', pullSnapshotNow)
+          es.close()
+        }
+      }, [applySnap])
 
       const categories = snapshot.categories || []
       const library = snapshot.icons || {}
@@ -1127,26 +1194,40 @@ window.__ModuleLoader__.load({
       const needle = query.trim().toLowerCase()
       const searching = needle.length > 0
 
-      /**
-       * Search always runs over the whole knowledge base and the whole body of
-       * every note — not just the visible category and not just the summary.
-       */
-      const searchResults = useMemo(() => {
-        if (!needle) return []
-        return (snapshot.articles || [])
-          .map((item) => {
-            const body = String(item.body || '')
-            const haystack = `${item.title} ${(item.tags || []).join(' ')} ${item.summary || ''} ${body}`.toLowerCase()
-            if (!haystack.includes(needle)) return null
-            const lowerBody = body.toLowerCase()
-            const at = lowerBody.indexOf(needle)
-            const snippet = at >= 0
-              ? body.slice(Math.max(0, at - 36), Math.min(body.length, at + needle.length + 64)).replace(/\s+/g, ' ').trim()
-              : ''
-            return { item, snippet }
-          })
-          .filter(Boolean)
-      }, [snapshot.articles, needle])
+      const [searchResults, setSearchResults] = useState([])
+      const [searchState, setSearchState] = useState({ loading: false, error: '' })
+      // Search runs on the host over title, tags and full body (snapshot carries no bodies).
+      useEffect(() => {
+        if (!needle) {
+          setSearchResults([])
+          setSearchState({ loading: false, error: '' })
+          return undefined
+        }
+        let alive = true
+        // Drop previous query's hits immediately so stale results never show under a new keyword.
+        setSearchResults([])
+        setSearchState({ loading: true, error: '' })
+        // Query immediately with NO debounce timer: `alive` flag ignores out-of-order responses from earlier queries.
+        call('search', { query: needle, limit: 50 }).then((res) => {
+          if (!alive) return
+          if (!res?.ok) {
+            setSearchState({ loading: false, error: res?.error || '搜索失败' })
+            return
+          }
+          setSearchResults(res.articles || [])
+          setSearchState({ loading: false, error: '' })
+        }).catch((err) => {
+          if (alive) setSearchState({ loading: false, error: String(err?.message || err) })
+        })
+        return () => { alive = false }
+        // Re-query when keyword changes OR article `(id, rev)` set changes (catches external body edits too, NO timers).
+      }, [needle, articlesRevSignature])
+      // Also drop search hits whose article no longer exists in the live snapshot immediately (zero ghost rows).
+      const liveArticleIds = useMemo(() => new Set((snapshot.articles || []).map(a => a.id)), [snapshot.articles])
+      const visibleSearchResults = useMemo(
+        () => (searchResults || []).filter(a => liveArticleIds.has(a.id)),
+        [searchResults, liveArticleIds],
+      )
 
       const visibleArticles = useMemo(() => {
         if (!openCategory) return []
@@ -1155,7 +1236,19 @@ window.__ModuleLoader__.load({
 
       const activeArticle = useMemo(() => (snapshot.articles || []).find(item => item.id === activeId) || null, [snapshot.articles, activeId])
 
-      const refreshNow = () => call('snapshot').then(snap => { if (snap && mounted.current) setSnapshot(snap) })
+      // Read current snapshot after a mutation for immediate navigation.
+      // Late replies from unmounted components are harmless (React 18 ignores
+      // post-unmount setState), and `applySnap` never regresses revision.
+      const refreshNow = () => {
+        return call('snapshot').then((snap) => {
+          if (!snap || !Array.isArray(snap.articles)) return undefined
+          applySnap(snap)
+          return snap
+        }).catch((err) => {
+          setError(String(err?.message || err))
+          return undefined
+        })
+      }
       const saved = (result) => {
         setComposerOpen(false)
         setQuery('')
@@ -1163,11 +1256,22 @@ window.__ModuleLoader__.load({
         const meta = categories.find(item => item.key === article?.category)
         const action = result?.action === 'appended' ? '已追加到' : '已保存到'
         setNotice(meta ? `${action}「${meta.label}」` : '已保存')
-        if (article?.category) setOpenCategory(article.category)
-        if (article?.id) setActiveId(article.id)
-        refreshNow()
+        refreshNow().then(() => {
+          if (article?.category) setOpenCategory(article.category)
+          if (article?.id) setActiveId(article.id)
+        })
       }
-      const updated = () => { setNotice('已保存修改'); refreshNow() }
+      const updated = (result) => {
+        const article = result?.article
+        setNotice('已保存修改')
+        return refreshNow().then((snap) => {
+          if (article?.id) {
+            setActiveId(article.id)
+            if (article.category) setOpenCategory(article.category)
+          }
+          return snap
+        })
+      }
       const deleted = () => { setActiveId(null); setNotice('已删除条目'); refreshNow() }
       const categoryCreated = (result) => {
         setCategoryComposerOpen(false)
@@ -1194,7 +1298,7 @@ window.__ModuleLoader__.load({
         key: item.key,
         type: 'button',
         className: 'aw-card',
-        onClick: () => { setOpenCategory(item.key); setQuery('') },
+        onClick: () => { setOpenCategory(item.key); setQuery(''); setNotice('') },
         title: item.label,
       },
         h('span', { className: 'aw-card-icon' },
@@ -1213,7 +1317,7 @@ window.__ModuleLoader__.load({
           h('button', {
             className: 'aw-tb secondary aw-back',
             type: 'button',
-            onClick: () => { setOpenCategory(''); setQuery('') },
+            onClick: () => { setOpenCategory(''); setQuery(''); setNotice('') },
             title: '返回分类列表',
             'aria-label': '返回分类列表',
           },
@@ -1272,7 +1376,7 @@ window.__ModuleLoader__.load({
                   event.stopPropagation()
                   const result = await call('setPinned', { id: item.id, pinned: !item.pinned })
                   if (result?.ok) refreshNow()
-                  else setNotice(result?.error || '置顶失败')
+                  else setError(result?.error || '置顶失败')
                 },
               },
                 h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', 'aria-hidden': true, style: { display: 'block' } },
@@ -1285,22 +1389,25 @@ window.__ModuleLoader__.load({
       const searchPanel = h('div', { className: 'aw-list' },
         h('div', { className: 'aw-list-head' },
           h('span', { className: 'aw-list-title' }, '搜索结果'),
-          h('span', { className: 'aw-list-count' }, `${searchResults.length} 篇`)),
-        searchResults.length === 0
+          h('span', { className: 'aw-list-count' }, `${visibleSearchResults.length} 篇`)),
+        searchState.error
+          ? h('div', { className: 'aw-error' }, searchState.error)
+          : searchState.loading
+          ? h('div', { className: 'aw-empty' }, '搜索中…')
+          : visibleSearchResults.length === 0
           ? h('div', { className: 'aw-empty' }, `没有找到包含「${query.trim()}」的条目`)
-          : searchResults.map(({ item, snippet }) => h('button', {
+          : visibleSearchResults.map(item => h('button', {
               key: item.id,
               type: 'button',
               className: 'aw-row',
               onClick: () => setActiveId(item.id),
             },
               h('span', { className: 'aw-row-head' },
-                // Row label is ~12px, so a 16px mark stays proportionate.
                 h(CategoryIcon, { icon: categoryIcon(item.category), size: 16, plain: true, library }),
-                h('span', { className: 'aw-row-cat' }, categoryLabel(item.category)),
+                h('span', { className: 'aw-row-cat' }, item.categoryLabel || categoryLabel(item.category)),
                 h('span', { className: 'aw-row-title' }, item.title),
                 h('span', { className: 'aw-row-date' }, formatDate(item.date))),
-              snippet ? h('span', { className: 'aw-row-snippet' }, snippet) : h('span', { className: 'aw-row-summary' }, item.summary || ''))))
+              item.snippet ? h('span', { className: 'aw-row-snippet' }, item.snippet) : h('span', { className: 'aw-row-summary' }, item.summary || ''))))
 
       return h('div', { className: 'aw-root' },
         h('style', null, CSS),
@@ -1309,7 +1416,7 @@ window.__ModuleLoader__.load({
             h('h1', { className: 'aw-title' }, searching ? '搜索' : (openCategory ? '知识库' : '分类')),
             h('p', { className: 'aw-subtitle' }, `${snapshot.total || 0} 篇 · 告诉 AI 自动归类`))),
         error ? h('div', { className: 'aw-error', style: { padding: '0 24px 10px' } }, error) : null,
-        notice ? h('div', { className: 'aw-hint', style: { padding: '0 24px 10px', color: 'var(--dsw-alias-state-success-primary, #34c759)' } }, notice) : null,
+        notice ? h('div', { className: 'aw-hint', onClick: () => setNotice(''), title: '点击关闭', style: { padding: '0 24px 10px', cursor: 'pointer', color: 'var(--dsw-alias-state-success-primary, #34c759)' } }, notice) : null,
         h('div', { className: 'aw-upper' },
           h('div', { className: 'aw-searchbar' },
             h('input', {
@@ -1321,28 +1428,38 @@ window.__ModuleLoader__.load({
             searching ? h('button', { className: 'aw-clear', type: 'button', onClick: () => setQuery(''), title: '清除搜索' }, '✕') : null),
           h('div', { className: 'aw-body' }, searching ? searchPanel : (openCategory ? articleList : categoryCards))),
         composerOpen ? h(Composer, { categories, defaultCategory: openCategory, onClose: () => setComposerOpen(false), onSaved: saved }) : null,
-        categoryComposerOpen ? h(CategoryComposer, { categories, library, onClose: () => setCategoryComposerOpen(false), onCreated: categoryCreated }) : null,
+        categoryComposerOpen ? h(CategoryComposer, { library, onClose: () => setCategoryComposerOpen(false), onCreated: categoryCreated }) : null,
         activeArticle ? h(ArticleView, {
+          key: activeArticle.id,
           article: activeArticle,
           categories,
           library,
+          revision: Number.isInteger(snapshot.revision) ? snapshot.revision : 0,
           onClose: () => setActiveId(null),
           onUpdated: updated,
           onDeleted: deleted,
         }) : null)
     }
 
+    // Shared icon template: 24x24 viewBox, ink box x∈[3,21] y∈[3,21], strokeWidth 1.8, no transform.
     function WikiIcon(props) {
       const edge = props?.size || 16
       return h('svg', {
-        width: edge, height: edge, viewBox: '0 0 36 36', fill: 'none',
-        'aria-hidden': true, style: { display: 'block', flexShrink: 0 },
+        width: edge, height: edge, viewBox: '0 0 24 24', fill: 'none',
+        'aria-hidden': true, style: { display: 'block', flexShrink: 0, width: edge, height: edge },
       },
-        h('path', { d: 'M5.5 8.5A3 3 0 0 1 8.5 5.5h8.5c.9 0 1.7.3 2.3.9l2.4 2.4h5.8a3 3 0 0 1 3 3v16.2a3 3 0 0 1-3 3h-22a3 3 0 0 1-3-3V8.5Z', stroke: 'currentColor', strokeWidth: 2.2, strokeLinejoin: 'round', fill: 'none' }),
-        h('path', { d: 'M11 16.5h14M11 22h14M11 27.5h9', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', opacity: props?.active ? 1 : 0.85 }))
+        h('path', {
+          d: 'M3 6.5A2.5 2.5 0 0 1 5.5 4h3.8c.6 0 1.2.2 1.6.7L12.6 6.5h5.9A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11Z',
+          stroke: 'currentColor', strokeWidth: 1.8, strokeLinejoin: 'round',
+        }),
+        // `active` is optionally passed by the host slot; defaults to dimmed 0.85 opacity when not active.
+        h('path', { d: 'M7 12h10M7 15.5h6.5', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', opacity: props?.active ? 1 : 0.85 }),
+      )
     }
 
     return {
+      // Runtime service injection (`slots` Cordis service); package-level UI dependency is declared
+      // separately in package.json `dsh.client.inject`.
       inject: ['slots'],
       apply(ctx) {
         ctx.effect(() => {
